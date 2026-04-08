@@ -1,7 +1,9 @@
 from airflow import DAG
 from airflow.operators.bash import BashOperator
+from airflow.operators.python import PythonOperator
 from airflow.providers.postgres.operators.postgres import PostgresOperator
 from datetime import datetime, timedelta
+from audit_functions import start_audit, end_audit
 
 default_args = {
     'owner': 'data_engineer',
@@ -17,13 +19,9 @@ with DAG(
     catchup=False
 ) as dag:
 
-    start_audit = PostgresOperator(
+    start_audit_task = PythonOperator(
         task_id='00_start_audit',
-        postgres_conn_id='postgres_dwh',
-        sql="""
-            INSERT INTO audit.etl_audit (pipeline_name, start_time, end_time, status, record_count)
-            VALUES ('ssis', NOW(), NULL, 'STARTED', 0);
-        """
+        python_callable=start_audit
     )
 
     ingest = BashOperator(
@@ -41,18 +39,9 @@ with DAG(
         bash_command='psql postgresql://admin:admin@postgres:5432/dwh -f /opt/airflow/sql/warehouse/load_fact.sql'
     )
 
-    end_audit = PostgresOperator(
+    end_audit_task = PythonOperator(
         task_id='04_end_audit',
-        postgres_conn_id='postgres_dwh',
-        sql="""
-            UPDATE audit.etl_audit 
-            SET end_time = NOW(), status = 'COMPLETED'
-            WHERE pipeline_name = 'ssis' 
-              AND DATE(start_time) = CURRENT_DATE
-              AND status = 'STARTED'
-            ORDER BY start_time DESC 
-            LIMIT 1;
-        """
+        python_callable=end_audit
     )
 
-    start_audit >> ingest >> transform >> load >> end_audit
+    start_audit_task >> ingest >> transform >> load >> end_audit_task
